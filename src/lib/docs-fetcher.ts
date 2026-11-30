@@ -147,17 +147,36 @@ export function getLocalDocAbsolutePath(collection: CollectionId, slug: string):
   return path.join(KNOWLEDGE_DIR, collection, `${safeParts.join(path.sep)}.md`);
 }
 
+function isReadOnlyFsError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const code = (error as { code?: string }).code;
+  return code === "EROFS" || code === "EACCES" || code === "EPERM";
+}
+
 export async function writeLocalDocFile(
   entry: DocCatalogEntry,
   markdown: string,
 ): Promise<{ relativePath: string; contentHash: string }> {
   const absPath = getLocalDocAbsolutePath(entry.collection, entry.slug);
-  await fs.mkdir(path.dirname(absPath), { recursive: true });
-  await fs.writeFile(absPath, markdown, "utf8");
   const relativePath = path.relative(process.cwd(), absPath).replace(/\\/g, "/");
+  const contentHash = computeSha256(markdown);
+
+  if (process.env.VERCEL === "1") {
+    return { relativePath, contentHash };
+  }
+
+  try {
+    await fs.mkdir(path.dirname(absPath), { recursive: true });
+    await fs.writeFile(absPath, markdown, "utf8");
+  } catch (error) {
+    if (!isReadOnlyFsError(error)) {
+      throw error;
+    }
+  }
+
   return {
     relativePath,
-    contentHash: computeSha256(markdown),
+    contentHash,
   };
 }
 
@@ -172,14 +191,25 @@ export async function readLocalManifest(): Promise<LocalDocManifestItem[]> {
 }
 
 export async function writeLocalManifest(items: LocalDocManifestItem[]): Promise<void> {
-  await fs.mkdir(KNOWLEDGE_DIR, { recursive: true });
+  if (process.env.VERCEL === "1") {
+    return;
+  }
+
   const payload = {
     sourceIndex: OFFICIAL_RU_INDEX_URL,
     updatedAt: new Date().toISOString(),
     totalPages: items.length,
     items,
   };
-  await fs.writeFile(MANIFEST_PATH, JSON.stringify(payload, null, 2), "utf8");
+
+  try {
+    await fs.mkdir(KNOWLEDGE_DIR, { recursive: true });
+    await fs.writeFile(MANIFEST_PATH, JSON.stringify(payload, null, 2), "utf8");
+  } catch (error) {
+    if (!isReadOnlyFsError(error)) {
+      throw error;
+    }
+  }
 }
 
 export async function readLocalDocMarkdown(
